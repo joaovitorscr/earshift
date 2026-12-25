@@ -7,6 +7,11 @@
 #include <shlwapi.h>
 #include <stdio.h>
 #include <initializer_list>
+#include "battery.h"
+
+UINT es_airpods(UINT index);
+bool startBattery(HWND target, UINT update, UINT unavailable) noexcept;
+void stopBattery() noexcept;
 
 extern "C" int es_name(UINT, char *, size_t);
 extern "C" int es_state(UINT);
@@ -14,6 +19,8 @@ extern "C" int es_state(UINT);
 namespace {
 constexpr wchar_t WindowClass[] = L"Earshift.AudioPanel";
 constexpr UINT Tray = WM_APP + 1, Publish = WM_APP + 2, Open = WM_APP + 3;
+constexpr UINT Battery = WM_APP + 4, BatteryUnavailable = WM_APP + 5;
+constexpr int BatteryHeight = 66;
 constexpr int PageSize = 5, Width = 400, Top = 68, RowHeight = 78;
 constexpr int CloseId = 10, SwitchId = 11, PageId = 12, FirstRow = 20;
 constexpr COLORREF Background = RGB(16, 24, 34), Card = RGB(28, 40, 54),
@@ -22,12 +29,16 @@ constexpr COLORREF Background = RGB(16, 24, 34), Card = RGB(28, 40, 54),
 struct Row {
     int index, state;
     WCHAR name[512];
+    UINT model;
+    battery::History levels;
+    bool duplicate;
 };
 struct Snapshot {
     Row *rows;
     int count;
     WCHAR message[256];
     bool failed;
+    bool listening;
 };
 
 // Input is serialized by the auto-reset event. No endpoint pointers or
@@ -46,7 +57,13 @@ HFONT title, body, captionFont, label, glyph;
 
 int px(int n) { return MulDiv(n, dpi, 96); }
 int visibleRows() { return max(1, min(PageSize, view.count - page)); }
-int footer() { return Top + visibleRows() * RowHeight; }
+int rowTop(int i) {
+    int y = Top + i * RowHeight;
+    for (int n = 0; n < i && page + n < view.count; ++n)
+        if (view.rows[page + n].model) y += BatteryHeight;
+    return y;
+}
+int footer() { return rowTop(visibleRows()); }
 int height() { return footer() + (view.failed ? 88 : 54); }
 
 void box(HDC dc, int x, int y, int w, int h, COLORREF color, int radius = 0) {
@@ -111,6 +128,43 @@ HICON makeIcon() {
     return result;
 }
 
+void paintCell(HDC dc, int x, int y, LPCWSTR name, const battery::Cell &cell, battery::Time now,
+               LPCWSTR missing) {
+    bool known = cell.available(now);
+    bool live = cell.fresh(now);
+    WCHAR value[12] = L"\x2014", age[32]{};
+    if (known) swprintf_s(value, L"%d%%", cell.percent);
+    LPCWSTR detail = missing;
+    if (live) detail = cell.charging ? L"Charging" : L"";
+    else if (known) {
+        unsigned minutes = unsigned((now - cell.seen) / 60000);
+        if (!minutes) detail = L"Last seen <1m";
+        else {
+            swprintf_s(age, minutes < 60 ? L"%u min ago" : L"%u hr ago", minutes < 60 ? minutes : minutes / 60);
+            detail = age;
+        }
+    }
+    COLORREF color = !live ? Muted : cell.percent <= 20 && !cell.charging ? RGB(255, 174, 119) : Accent;
+    text(dc, name, captionFont, Muted, x, y, 53, 20);
+    text(dc, value, label, live ? White : Muted, x + 54, y, 44, 20, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    box(dc, x, y + 25, 98, 5, RGB(57, 73, 89), 2);
+    if (known && cell.percent) box(dc, x, y + 25, 98 * cell.percent / 100, 5, color, 2);
+    text(dc, detail, captionFont, live ? Accent : Muted, x, y + 33, 102, 21);
+}
+
+void paintBattery(HDC dc, const Row &row, int y) {
+    auto now = GetTickCount64();
+    if (row.duplicate || now < row.levels.ambiguousUntil || !view.listening) {
+        text(dc, !view.listening ? L"Battery unavailable. Check Bluetooth and reopen."
+                                 : L"Multiple matching AirPods. Battery readings paused.",
+             captionFont, Muted, 30, y, 340, 54, DT_WORDBREAK);
+        return;
+    }
+    paintCell(dc, 30, y, L"Left", row.levels.left, now, L"Waiting");
+    paintCell(dc, 151, y, L"Right", row.levels.right, now, L"Waiting");
+    paintCell(dc, 272, y, L"Case", row.levels.dock, now, L"Open lid");
+}
+
 void paint(HDC dc) {
     box(dc, 0, 0, Width, height(), Background);
     DrawIconEx(dc, px(21), px(21), icon, px(25), px(25), 0, nullptr, DI_NORMAL);
@@ -122,8 +176,9 @@ void paint(HDC dc) {
     }
     for (int i = 0; i < PageSize && page + i < view.count; ++i) {
         const Row &row = view.rows[page + i];
-        int y = Top + i * RowHeight;
-        box(dc, 14, y, Width - 28, 70, Card, 12);
+        int y = rowTop(i);
+        box(dc, 14, y, Width - 28, 70 + (row.model ? BatteryHeight : 0), Card, 12);
+        if (row.model) paintBattery(dc, row, y + 64);
         text(dc, StrStrIW(row.name, L"AirPods") ? L"\xE95A" : L"\xE7F6",
              glyph, row.state == 1 ? Accent : Muted, 29, y + 19, 29, 32);
         text(dc, row.name, body, White, 66, y + 11, 198, 24);
@@ -189,7 +244,7 @@ void layout() {
         WCHAR name[560]{};
         swprintf_s(name, L"%s %s", row.state == 1 ? L"Disconnect" : L"Connect", row.name);
         SetWindowTextW(actions[i], name);
-        place(actions[i], 268, Top + i * RowHeight + 18, 104, 34, !busy && row.state >= 0);
+        place(actions[i], 268, rowTop(i) + 18, 104, 34, !busy && row.state >= 0);
     }
     int y = footer() + (view.failed ? 40 : 3);
     if (switching >= 0) place(switchButton, 252, y, 128, 32, !busy);
@@ -246,8 +301,17 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case Publish: {
         if (quitting) return 0;
+        auto &next = *reinterpret_cast<Snapshot *>(lp);
+        for (int i = 0; i < next.count; ++i) {
+            Row &row = next.rows[i];
+            if (!row.model) continue;
+            for (int j = 0; j < next.count; ++j)
+                if (i != j && next.rows[j].model == row.model) row.duplicate = true;
+            for (int j = 0; j < view.count; ++j)
+                if (!row.duplicate && row.model == view.rows[j].model) row.levels = view.rows[j].levels;
+        }
         if (view.rows) HeapFree(GetProcessHeap(), 0, view.rows);
-        view = *reinterpret_cast<Snapshot *>(lp);
+        view = next;
         busy = false;
         busyRow = -1;
         if (page >= view.count) page = 0;
@@ -258,6 +322,27 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 1;
     }
+    case Battery:
+        for (int i = 0; i < view.count; ++i) {
+            Row &row = view.rows[i];
+            if (!row.duplicate && row.model == (wp >> 24)) {
+                view.listening = true;
+                row.levels.receive(lp, wp, GetTickCount64());
+                if (IsWindowVisible(hwnd)) InvalidateRect(hwnd, nullptr, FALSE);
+            }
+        }
+        return 0;
+    case BatteryUnavailable:
+        view.listening = false;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    case WM_SHOWWINDOW:
+        if (wp) SetTimer(hwnd, 1, 5000, nullptr);
+        else KillTimer(hwnd, 1);
+        break;
+    case WM_TIMER:
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
     case WM_COMMAND: {
         int id = LOWORD(wp);
         if (HIWORD(wp) != BN_CLICKED) break;
@@ -404,6 +489,7 @@ extern "C" int es_start_panel() {
 extern "C" int es_next(int count, const char *message, size_t length, int failed) {
     static bool first = true;
     Snapshot snapshot{};
+    bool needBattery = false;
     snapshot.failed = failed != 0;
     if (length) MultiByteToWideChar(CP_UTF8, 0, message, int(length), snapshot.message, 255);
     if (count > 0) {
@@ -413,6 +499,8 @@ extern "C" int es_next(int count, const char *message, size_t length, int failed
         for (int i = 0; i < count; ++i) {
             Row row{};
             row.index = i;
+            row.model = es_airpods(i);
+            if (row.model) needBattery = true;
             row.state = es_state(i);
             char name[2048];
             int n = es_name(i, name, sizeof(name));
@@ -426,6 +514,8 @@ extern "C" int es_next(int count, const char *message, size_t length, int failed
             snapshot.rows[pos] = row;
         }
     }
+    if (needBattery) snapshot.listening = startBattery(window, Battery, BatteryUnavailable);
+    else stopBattery();
     if (!SendMessageW(window, Publish, first, reinterpret_cast<LPARAM>(&snapshot))) {
         if (snapshot.rows) HeapFree(GetProcessHeap(), 0, snapshot.rows);
         return -2;
@@ -436,6 +526,7 @@ extern "C" int es_next(int count, const char *message, size_t length, int failed
 }
 
 extern "C" void es_stop_panel() {
+    stopBattery();
     PostThreadMessageW(GetThreadId(thread), WM_QUIT, 0, 0);
     WaitForSingleObject(thread, INFINITE);
     CloseHandle(thread);

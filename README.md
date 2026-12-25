@@ -2,7 +2,7 @@
 
 # Earshift
 
-Connect, disconnect and switch paired Bluetooth headphones from the Windows 11 tray. Earshift runs locally and only asks Windows for known stereo outputs. No radio scan, settings automation, administrator access or background service is needed.
+Connect, disconnect and switch paired Bluetooth headphones from the Windows 11 tray. Earshift runs locally and needs no administrator access or background service.
 
 ## Use the panel
 
@@ -17,6 +17,14 @@ Launch **Earshift** from Start or open `dist\Earshift.exe`. Click the tray icon 
 | Right-click tray icon → Quit Earshift | Exit and release the shortcut |
 
 The panel refreshes on opening and after each action. Power on the headphones and keep them nearby. For earbuds, take them out of their case. If the new connection fails, Earshift leaves the original device alone. Windows still controls which output apps use.
+
+## AirPods battery
+
+The tray panel shows **Left**, **Right** and **Case** with separate percentages and charging indicators. Allow a few seconds for the first reading. If the case shows a dash, open the lid near the PC. Some models only report the case with an earbud inside.
+
+Earshift uses the public battery fields in [Apple proximity pairing advertisements](https://github.com/furiousMAC/continuity/blob/master/messages/proximity_pairing.md). These are estimates in 10% steps. A dash means no reading. After 30 seconds without an update, the last percentage turns gray and shows its age. Old readings expire after 24 hours or when Earshift exits.
+
+When Earshift finds a paired AirPods stereo output, it [listens passively](https://learn.microsoft.com/en-us/windows/apps/develop/devices-sensors/ble-beacon) for nearby Bluetooth LE broadcasts, including while the panel is hidden. Readings stay in memory. The app matches the model and checks for conflicting signals. Bluetooth broadcasts cannot uniquely identify your pair, so another nearby pair of the same model can cause missing or incorrect readings. The CLI does not start the battery listener.
 
 ## Command line
 
@@ -43,7 +51,7 @@ Use x64 Windows 11 with [Blood 0.0.22](https://github.com/anomalyco/blood/blob/v
 
 Quit the tray app before reinstalling. The installer copies files to `%LOCALAPPDATA%\Programs\Earshift` and creates `Earshift.lnk` in the user's Start menu Programs folder. It does not configure automatic startup. To uninstall, quit and delete the shortcut and that Earshift folder.
 
-For development, run `blood test` or `blood run -- list`. The automated tests simulate device transitions and do not change Bluetooth connections.
+For development, run `blood test` or `blood run -- list`. The build script also runs the native battery tests. The automated tests simulate device transitions and do not change Bluetooth connections.
 
 ## How it works
 

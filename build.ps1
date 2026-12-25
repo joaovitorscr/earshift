@@ -5,6 +5,10 @@ $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
     $out = New-Item -ItemType Directory -Force -Path .\dist
+    clang++ -std=c++20 -Wall -Wextra -fuse-ld=lld .\tests\battery.cpp -o .\dist\battery-tests.exe
+    if ($LASTEXITCODE) { throw 'Battery test build failed' }
+    & .\dist\battery-tests.exe
+    if ($LASTEXITCODE) { throw 'Battery tests failed' }
     blood test
     if ($LASTEXITCODE) { throw 'Tests failed' }
     blood check

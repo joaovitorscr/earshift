@@ -8,6 +8,7 @@
 #include <ks.h>
 #include <ksmedia.h>
 #include <ksproxy.h>
+#include <stdio.h>
 
 using Microsoft::WRL::ComPtr;
 
@@ -16,11 +17,34 @@ using Microsoft::WRL::ComPtr;
 struct Output {
     IMMDevice *endpoint;
     WCHAR name[512];
+    UINT airPods;
 };
 
 static Output *outputs;
 static UINT count;
 static IMMDeviceEnumerator *audio;
+
+// The A2DP interface path contains the same product ID as the LE frame.
+// Renaming the AirPods in Windows does not change this field.
+static UINT airPodsProduct(LPCWSTR path, LPCWSTR name) {
+    constexpr WCHAR prefix[] = L"_vid&0001004c_pid&";
+    auto id = StrStrIW(path, prefix);
+    if (!id) return 0;
+    id += ARRAYSIZE(prefix) - 1;
+    UINT product = 0;
+    if (swscanf_s(id, L"%4x", &product) != 1) return 0;
+    switch (product) {
+    case 0x2002: case 0x200f: case 0x2013: case 0x2019: case 0x201b:
+    case 0x200e: case 0x2014: case 0x2024: case 0x2027: case 0x2030:
+        return product;
+    default:
+        return StrStrIW(name, L"AirPods") && !StrStrIW(name, L"Max") ? product : 0;
+    }
+}
+
+UINT es_airpods(UINT index) {
+    return index < count ? outputs[index].airPods : 0;
+}
 
 struct TaskString {
     LPWSTR text = nullptr;
@@ -84,6 +108,7 @@ extern "C" int es_scan() {
             Output &out = outputs[count++];
             out.endpoint = endpoint.Detach();
             lstrcpynW(out.name, name.pwszVal, ARRAYSIZE(out.name));
+            out.airPods = airPodsProduct(id.text, out.name);
         }
         PropVariantClear(&name);
     }
