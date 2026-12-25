@@ -131,3 +131,28 @@ test "requests already satisfied require no driver action" {
         assert perform("disconnect", 1, 2).is_empty()
     }
 }
+
+// The second output becomes available after two polls. The first one
+// takes one additional poll to disconnect.
+priv layer Audio.Delayed: Audio needs { std.sys.Clock } {
+    fn state(index: u32) -> i32 {
+        let elapsed = std.sys.Clock.now()
+        let connected = if index == 0 { elapsed < 240000000 } else { elapsed >= 160000000 }
+        if connected { 1 } else { 0 }
+    }
+    fn request(index: u32, target: i32) -> i32 {
+        if index == 0 {
+            assert target == 0 && std.sys.Clock.now() >= 160000000
+        } else {
+            assert target == 1 && std.sys.Clock.now() == 0
+        }
+        0
+    }
+}
+
+test "switch waits for both transitions in order" {
+    provide { Audio.Delayed, std.sys.Clock.Test } {
+        assert perform("switch", 1, 2).is_empty()
+        assert Audio.state(0) == 0 && Audio.state(1) == 1
+    }
+}

@@ -16,7 +16,6 @@ using Microsoft::WRL::ComPtr;
 struct Output {
     IMMDevice *endpoint;
     WCHAR name[512];
-    GUID container;
 };
 
 static Output *outputs;
@@ -79,17 +78,14 @@ extern "C" int es_scan() {
         if (!StrStrIW(id.text, L"bthenum#{0000110b-0000-1000-8000-00805f9b34fb}")) continue;
         ComPtr<IPropertyStore> props;
         if (FAILED(endpoint->OpenPropertyStore(STGM_READ, &props))) continue;
-        PROPVARIANT name{}, container{};
+        PROPVARIANT name{};
         props->GetValue(PKEY_DeviceInterface_FriendlyName, &name);
-        props->GetValue(PKEY_Device_ContainerId, &container);
-        if (name.vt == VT_LPWSTR && name.pwszVal[0] && container.vt == VT_CLSID) {
+        if (name.vt == VT_LPWSTR && name.pwszVal && name.pwszVal[0]) {
             Output &out = outputs[count++];
             out.endpoint = endpoint.Detach();
             lstrcpynW(out.name, name.pwszVal, ARRAYSIZE(out.name));
-            out.container = *container.puuid;
         }
         PropVariantClear(&name);
-        PropVariantClear(&container);
     }
     return count;
 }

@@ -5,8 +5,8 @@ Package {
     ffi: Ffi {
         symbols: ["es_*"]
         windows: Link {
-            c_sources: ["native/audio.cpp"]
-            libs: ["ole32", "user32", "uuid", "shlwapi"]
+            c_sources: ["native/audio.cpp", "native/panel.cpp"]
+            libs: ["ole32", "user32", "uuid", "shlwapi", "gdi32", "shell32", "dwmapi"]
         }
     }
 }
