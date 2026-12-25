@@ -7,3 +7,4 @@
 *.o
 *.obj
 /earshift
+/dist/Earshift-win-x64.zip

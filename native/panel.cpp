@@ -11,6 +11,9 @@
 #include "startup.h"
 
 UINT es_airpods(UINT index);
+HANDLE watchPlayback();
+void checkPlayback();
+void stopPlaybackWatch();
 bool startBattery(HWND target, UINT update, UINT unavailable) noexcept;
 void stopBattery() noexcept;
 
@@ -539,11 +542,17 @@ extern "C" int es_next(int count, const char *message, size_t length, int failed
         return -2;
     }
     showOnPublish = false;
-    HANDLE waits[] = {clicked, thread};
-    return WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0 ? command : -2;
+    HANDLE waits[] = {clicked, thread, watchPlayback()};
+    for (;;) {
+        DWORD result = WaitForMultipleObjects(waits[2] ? 3 : 2, waits, FALSE, INFINITE);
+        if (result == WAIT_OBJECT_0) return command;
+        if (result != WAIT_OBJECT_0 + 2) return -2;
+        checkPlayback();
+    }
 }
 
 extern "C" void es_stop_panel() {
+    stopPlaybackWatch();
     stopBattery();
     PostThreadMessageW(GetThreadId(thread), WM_QUIT, 0, 0);
     WaitForSingleObject(thread, INFINITE);

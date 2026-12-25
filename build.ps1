@@ -5,6 +5,10 @@ $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
     $out = New-Item -ItemType Directory -Force -Path .\dist
+    clang++ -std=c++20 -Wall -Wextra -fuse-ld=lld .\tests\playback.cpp -o .\dist\playback-tests.exe
+    if ($LASTEXITCODE) { throw 'Playback test build failed' }
+    & .\dist\playback-tests.exe
+    if ($LASTEXITCODE) { throw 'Playback tests failed' }
     clang++ -std=c++20 -Wall -Wextra -fuse-ld=lld .\tests\battery.cpp -o .\dist\battery-tests.exe
     if ($LASTEXITCODE) { throw 'Battery test build failed' }
     & .\dist\battery-tests.exe
@@ -26,6 +30,7 @@ try {
     llvm-objcopy --subsystem=windows .\dist\earshift-cli.exe .\dist\Earshift.exe
     if ($LASTEXITCODE) { throw 'Could not create the tray executable' }
     Write-Host "Built $out\Earshift.exe and $out\earshift-cli.exe"
+    Compress-Archive -Path .\dist\Earshift.exe, .\dist\earshift-cli.exe, .\assets\earshift.ico, .\assets\Readme.txt -DestinationPath .\dist\Earshift-win-x64.zip -Force
 
     if ($Install) {
         $dest = Join-Path $env:LOCALAPPDATA 'Programs\Earshift'

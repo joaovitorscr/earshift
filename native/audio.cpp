@@ -9,6 +9,9 @@
 #include <ksmedia.h>
 #include <ksproxy.h>
 #include <stdio.h>
+#include <map>
+#include <wrl/implements.h>
+#include "playback.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -23,6 +26,14 @@ struct Output {
 static Output *outputs;
 static UINT count;
 static IMMDeviceEnumerator *audio;
+static HANDLE pendingIntent;
+static UINT pendingIndex;
+
+// The tray owns the event. The separate CLI can signal an intentional connect
+// before the driver starts changing endpoints.
+static std::wstring intentName(LPCWSTR id) {
+    return std::wstring(L"Local\\Earshift.Connect.") + id;
+}
 
 // The A2DP interface path contains the same product ID as the LE frame.
 // Renaming the AirPods in Windows does not change this field.
@@ -62,6 +73,15 @@ static HRESULT filterId(IMMDevice *endpoint, TaskString &id) {
 }
 
 static void clearOutputs() {
+    // A driver can accept a request that later times out. Do not exempt
+    // the next unrelated lid opening from protection.
+    if (pendingIntent) {
+        DWORD state = 0;
+        outputs[pendingIndex].endpoint->GetState(&state);
+        if (state != DEVICE_STATE_ACTIVE) ResetEvent(pendingIntent);
+        CloseHandle(pendingIntent);
+        pendingIntent = nullptr;
+    }
     for (UINT i = 0; i < count; ++i) outputs[i].endpoint->Release();
     if (outputs) HeapFree(GetProcessHeap(), 0, outputs);
     outputs = nullptr;
@@ -149,5 +169,128 @@ extern "C" int es_request(UINT index, int connect) {
     request.Id = connect ? KSPROPERTY_ONESHOT_RECONNECT : KSPROPERTY_ONESHOT_DISCONNECT;
     request.Flags = KSPROPERTY_TYPE_GET;
     ULONG returned = 0;
-    return control->KsProperty(&request, sizeof(request), nullptr, 0, &returned);
+    TaskString endpoint;
+    HANDLE intent = nullptr;
+    if (connect && outputs[index].airPods && SUCCEEDED(outputs[index].endpoint->GetId(&endpoint.text))) {
+        intent = OpenEventW(EVENT_MODIFY_STATE, FALSE, intentName(endpoint.text).c_str());
+        if (intent) SetEvent(intent);
+    }
+    hr = control->KsProperty(&request, sizeof(request), nullptr, 0, &returned);
+    if (intent && FAILED(hr)) {
+        ResetEvent(intent);
+        CloseHandle(intent);
+    } else if (intent) {
+        pendingIntent = intent;
+        pendingIndex = index;
+    }
+    return hr;
+}
+
+// Windows has no public default-output setter. Keep the private COM interface
+// isolated here and leave the connection alone if Windows rejects the change.
+namespace {
+struct __declspec(uuid("f8679f50-850a-41cf-9c72-430f290290c8")) PolicyConfig : IUnknown {
+    virtual HRESULT GetMixFormat() = 0;
+    virtual HRESULT GetDeviceFormat() = 0;
+    virtual HRESULT ResetDeviceFormat() = 0;
+    virtual HRESULT SetDeviceFormat() = 0;
+    virtual HRESULT GetProcessingPeriod() = 0;
+    virtual HRESULT SetProcessingPeriod() = 0;
+    virtual HRESULT GetShareMode() = 0;
+    virtual HRESULT SetShareMode() = 0;
+    virtual HRESULT GetPropertyValue() = 0;
+    virtual HRESULT SetPropertyValue() = 0;
+    virtual HRESULT SetDefaultEndpoint(LPCWSTR, ERole) = 0;
+};
+struct __declspec(uuid("870af99c-171d-4f9e-af0d-e63df40c2bc9")) PolicyClient;
+
+// Only wake the COM worker from callbacks. Never touch its endpoint snapshot here.
+class Changes final : public Microsoft::WRL::RuntimeClass<
+    Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IMMNotificationClient> {
+public:
+    HANDLE changed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    ~Changes() { if (changed) CloseHandle(changed); }
+    HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override {
+        SetEvent(changed);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flow, ERole role, LPCWSTR) override {
+        if (flow == eRender && role != eCommunications) SetEvent(changed);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
+};
+
+struct Watched {
+    playback::Arrival arrival;
+    HANDLE intent = nullptr;
+    ~Watched() { if (intent) CloseHandle(intent); }
+};
+ComPtr<Changes> changes;
+std::map<std::wstring, Watched> watched;
+playback::Route routes[2];
+
+std::wstring defaultId(ERole role) {
+    ComPtr<IMMDevice> device;
+    TaskString id;
+    if (FAILED(audio->GetDefaultAudioEndpoint(eRender, role, &device)) ||
+        FAILED(device->GetId(&id.text))) return {};
+    return id.text;
+}
+
+bool restore(ERole role, const std::wstring &previous, const std::wstring &current) {
+    ComPtr<IMMDevice> device;
+    DWORD state = 0;
+    if (FAILED(audio->GetDevice(previous.c_str(), &device)) ||
+        FAILED(device->GetState(&state)) || state != DEVICE_STATE_ACTIVE) return false;
+    ComPtr<PolicyConfig> policy;
+    if (FAILED(CoCreateInstance(__uuidof(PolicyClient), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&policy))))
+        return false;
+    return defaultId(role) == current && SUCCEEDED(policy->SetDefaultEndpoint(previous.c_str(), role));
+}
+}
+
+void checkPlayback() {
+    const auto now = GetTickCount64();
+    // Sample defaults first. If a connection arrives mid-snapshot, the next
+    // notification can still use the previous route as its baseline.
+    const std::wstring defaults[] = {defaultId(eConsole), defaultId(eMultimedia)};
+    for (UINT i = 0; i < count; ++i) {
+        TaskString id;
+        if (!outputs[i].airPods || FAILED(outputs[i].endpoint->GetId(&id.text))) continue;
+        int state = es_state(i);
+        if (state < 0) continue;
+        auto [it, initial] = watched.try_emplace(id.text);
+        auto &device = it->second;
+        if (initial) device.intent = CreateEventW(nullptr, FALSE, FALSE, intentName(id.text).c_str());
+        bool requested = state && device.intent && WaitForSingleObject(device.intent, 0) == WAIT_OBJECT_0;
+        device.arrival.observe(state == 1, initial || requested, now);
+    }
+    for (ERole role : {eConsole, eMultimedia}) {
+        const auto &current = defaults[role];
+        auto it = watched.find(current);
+        auto pods = it == watched.end() ? nullptr : &it->second.arrival;
+        routes[role].update(role, current, pods, now, [&](const auto &previous) {
+            return restore(role, previous, current);
+        });
+    }
+}
+
+HANDLE watchPlayback() {
+    if (!changes) {
+        auto listener = Microsoft::WRL::Make<Changes>();
+        if (!listener || !listener->changed ||
+            FAILED(audio->RegisterEndpointNotificationCallback(listener.Get()))) return nullptr;
+        changes = listener;
+    }
+    checkPlayback();
+    return changes->changed;
+}
+
+void stopPlaybackWatch() {
+    if (changes) audio->UnregisterEndpointNotificationCallback(changes.Get());
+    changes.Reset();
+    watched.clear();
 }
