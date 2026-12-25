@@ -6,6 +6,7 @@ priv extern service Windows {
     fn scan() -> i32 = "es_scan"
     fn name(index: u32, mut bytes: [u8]) -> i32 = "es_name"
     fn state(index: u32) -> i32 = "es_state"
+    fn request(index: u32, target: i32) -> i32 = "es_request"
 }
 
 priv fn device_name(index: u32) -> str needs { Windows } {
@@ -22,28 +23,57 @@ priv fn status(state: i32) -> str {
     }
 }
 
-priv fn run() -> u8 needs { Windows, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn run(args: Vec<str>) -> u8 needs { Windows, Audio, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    if args.len() > 0 && args[0] != "list" {
+        if args.len() != 2 || !valid_action(args[0]) {
+            std.sys.Stdio.eprintln("Usage: earshift list | (connect|disconnect|toggle|switch) <name>")
+            return 2
+        }
+    } else if args.len() > 1 {
+        std.sys.Stdio.eprintln("Usage: earshift list")
+        return 2
+    }
     let count = Windows.scan()
     if count < 0 {
         std.sys.Stdio.eprintln("Audio discovery failed ($count).")
         return 1
     }
+    let names: Vec<str> = []
     for i in 0..count.to_u64() {
         let index = i.to_u32()
-        std.sys.Stdio.write_out("${status(Windows.state(index))}  ${device_name(index)}\n")?
+        names.push(device_name(index))
+        if args.len() < 2 {
+            std.sys.Stdio.write_out("${status(Windows.state(index))}  ${names[i]}\n")?
+        }
     }
+    if args.len() < 2 {
+        if count == 0 { std.sys.Stdio.write_out("No paired Bluetooth stereo outputs found.\n")? }
+        return 0
+    }
+    let .Some(index) = resolve(names, args[1]) else {
+        std.sys.Stdio.eprintln("Specify one unique device name from earshift list.")
+        return 2
+    }
+    let start = std.sys.Clock.now()
+    let result = perform(args[0], index, count.to_u32())
+    if !result.is_empty() {
+        std.sys.Stdio.eprintln(result)
+        return 1
+    }
+    let elapsed = (std.sys.Clock.now() - start) / 1000000
+    std.sys.Stdio.write_out("${status(Windows.state(index))}  ${device_name(index)}  (${elapsed} ms)\n")?
     0
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    provide { Windows } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    provide { Windows, Audio.Live } {
         let hr = Windows.init()
         if hr < 0 {
             std.sys.Stdio.eprintln("Windows Audio could not start ($hr).")
             return 1
         }
         defer Windows.close()
-        run()?
+        run(std.os.args())?
     }
 }
 

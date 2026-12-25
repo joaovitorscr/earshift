@@ -109,3 +109,24 @@ extern "C" int es_state(UINT index) {
     if (state == DEVICE_STATE_UNPLUGGED) return 0;
     return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_AVAILABLE);
 }
+
+// These are asynchronous requests. Only the endpoint's subsequent state
+// tells us whether the headphones were actually reachable.
+extern "C" int es_request(UINT index, int connect) {
+    if (index >= count) return E_INVALIDARG;
+    TaskString id;
+    HRESULT hr = filterId(outputs[index].endpoint, id);
+    if (FAILED(hr)) return hr;
+    ComPtr<IMMDevice> filter;
+    hr = audio->GetDevice(id.text, &filter);
+    if (FAILED(hr)) return hr;
+    ComPtr<IKsControl> control;
+    hr = filter->Activate(__uuidof(IKsControl), CLSCTX_ALL, nullptr, &control);
+    if (FAILED(hr)) return hr;
+    KSPROPERTY request{};
+    request.Set = KSPROPSETID_BtAudio;
+    request.Id = connect ? KSPROPERTY_ONESHOT_RECONNECT : KSPROPERTY_ONESHOT_DISCONNECT;
+    request.Flags = KSPROPERTY_TYPE_GET;
+    ULONG returned = 0;
+    return control->KsProperty(&request, sizeof(request), nullptr, 0, &returned);
+}
