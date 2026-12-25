@@ -1,0 +1,54 @@
+namespace earshift
+
+priv extern service Windows {
+    fn init() -> i32 = "es_init"
+    fn close() = "es_close"
+    fn scan() -> i32 = "es_scan"
+    fn name(index: u32, mut bytes: [u8]) -> i32 = "es_name"
+    fn state(index: u32) -> i32 = "es_state"
+}
+
+priv fn device_name(index: u32) -> str needs { Windows } {
+    let bytes = Vec.filled<u8>(2048, 0)
+    let n = Windows.name(index, mut bytes.items.slice_mut(0, 2048))
+    std.text.from_utf8_slice(bytes.view_of()[0..n.to_u64()]) ?? "Unknown"
+}
+
+priv fn status(state: i32) -> str {
+    match state {
+        0 => "Disconnected"
+        1 => "Connected"
+        _ => "Unavailable"
+    }
+}
+
+priv fn run() -> u8 needs { Windows, std.sys.Stdio } fails { std.sys.IoError } {
+    let count = Windows.scan()
+    if count < 0 {
+        std.sys.Stdio.eprintln("Audio discovery failed ($count).")
+        return 1
+    }
+    for i in 0..count.to_u64() {
+        let index = i.to_u32()
+        std.sys.Stdio.write_out("${status(Windows.state(index))}  ${device_name(index)}\n")?
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { Windows } {
+        let hr = Windows.init()
+        if hr < 0 {
+            std.sys.Stdio.eprintln("Windows Audio could not start ($hr).")
+            return 1
+        }
+        defer Windows.close()
+        run()?
+    }
+}
+
+test "unavailable outputs are never reported as disconnected" {
+    assert status(-1) == "Unavailable"
+    assert status(0) == "Disconnected"
+    assert status(1) == "Connected"
+}

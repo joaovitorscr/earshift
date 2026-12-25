@@ -1,0 +1,111 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shlwapi.h>
+#include <mmdeviceapi.h>
+#include <devicetopology.h>
+#include <wrl/client.h>
+#include <functiondiscoverykeys_devpkey.h>
+#include <ks.h>
+#include <ksmedia.h>
+#include <ksproxy.h>
+
+using Microsoft::WRL::ComPtr;
+
+// One snapshot per command. Indices refer to these exact endpoints, even if
+// Windows reorders devices between the request and the state check.
+struct Output {
+    IMMDevice *endpoint;
+    WCHAR name[512];
+    GUID container;
+};
+
+static Output *outputs;
+static UINT count;
+static IMMDeviceEnumerator *audio;
+
+struct TaskString {
+    LPWSTR text = nullptr;
+    ~TaskString() { CoTaskMemFree(text); }
+};
+
+static HRESULT filterId(IMMDevice *endpoint, TaskString &id) {
+    ComPtr<IDeviceTopology> topology;
+    HRESULT hr = endpoint->Activate(__uuidof(IDeviceTopology), CLSCTX_ALL, nullptr, &topology);
+    if (FAILED(hr)) return hr;
+    ComPtr<IConnector> connector;
+    hr = topology->GetConnector(0, &connector);
+    if (FAILED(hr)) return hr;
+    return connector->GetDeviceIdConnectedTo(&id.text);
+}
+
+static void clearOutputs() {
+    for (UINT i = 0; i < count; ++i) outputs[i].endpoint->Release();
+    if (outputs) HeapFree(GetProcessHeap(), 0, outputs);
+    outputs = nullptr;
+    count = 0;
+}
+
+extern "C" int es_init() {
+    HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(hr)) return hr;
+    hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&audio));
+    if (FAILED(hr)) CoUninitialize();
+    return hr;
+}
+
+extern "C" void es_close() {
+    clearOutputs();
+    audio->Release();
+    CoUninitialize();
+}
+
+extern "C" int es_scan() {
+    clearOutputs();
+    ComPtr<IMMDeviceCollection> endpoints;
+    HRESULT hr = audio->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE | DEVICE_STATE_UNPLUGGED, &endpoints);
+    if (FAILED(hr)) return hr;
+    UINT size = 0;
+    hr = endpoints->GetCount(&size);
+    if (FAILED(hr) || !size) return hr;
+    outputs = static_cast<Output *>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size * sizeof(Output)));
+    if (!outputs) return E_OUTOFMEMORY;
+    for (UINT i = 0; i < size; ++i) {
+        ComPtr<IMMDevice> endpoint;
+        if (FAILED(endpoints->Item(i, &endpoint))) continue;
+        TaskString id;
+        if (FAILED(filterId(endpoint.Get(), id))) continue;
+        // Bluetooth Audio Sink (0x110B). Ignore USB, displays and duplicate
+        // hands-free profiles, even if they share the same friendly name.
+        if (!StrStrIW(id.text, L"bthenum#{0000110b-0000-1000-8000-00805f9b34fb}")) continue;
+        ComPtr<IPropertyStore> props;
+        if (FAILED(endpoint->OpenPropertyStore(STGM_READ, &props))) continue;
+        PROPVARIANT name{}, container{};
+        props->GetValue(PKEY_DeviceInterface_FriendlyName, &name);
+        props->GetValue(PKEY_Device_ContainerId, &container);
+        if (name.vt == VT_LPWSTR && name.pwszVal[0] && container.vt == VT_CLSID) {
+            Output &out = outputs[count++];
+            out.endpoint = endpoint.Detach();
+            lstrcpynW(out.name, name.pwszVal, ARRAYSIZE(out.name));
+            out.container = *container.puuid;
+        }
+        PropVariantClear(&name);
+        PropVariantClear(&container);
+    }
+    return count;
+}
+
+extern "C" int es_name(UINT index, char *buffer, size_t capacity) {
+    if (index >= count) return 0;
+    return WideCharToMultiByte(CP_UTF8, 0, outputs[index].name, lstrlenW(outputs[index].name),
+                               buffer, static_cast<int>(capacity), nullptr, nullptr);
+}
+
+extern "C" int es_state(UINT index) {
+    if (index >= count) return E_INVALIDARG;
+    DWORD state = 0;
+    HRESULT hr = outputs[index].endpoint->GetState(&state);
+    if (FAILED(hr)) return hr;
+    if (state == DEVICE_STATE_ACTIVE) return 1;
+    if (state == DEVICE_STATE_UNPLUGGED) return 0;
+    return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_AVAILABLE);
+}

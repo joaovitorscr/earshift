@@ -1,0 +1,12 @@
+Package {
+    name: "earshift"
+    version: "0.1.0"
+    entry: "earshift.main"
+    ffi: Ffi {
+        symbols: ["es_*"]
+        windows: Link {
+            c_sources: ["native/audio.cpp"]
+            libs: ["ole32", "user32", "uuid", "shlwapi"]
+        }
+    }
+}
