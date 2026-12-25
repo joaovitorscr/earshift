@@ -49,7 +49,7 @@ int command;
 Snapshot view;
 HWND actions[PageSize], closeButton, switchButton, pageButton;
 int page, switching = -1, dpi = 96, busyRow = -1;
-bool hotkey, busy = true, quitting;
+bool busy = true, quitting;
 UINT taskbarCreated;
 NOTIFYICONDATAW tray{};
 HICON icon;
@@ -64,7 +64,10 @@ int rowTop(int i) {
     return y;
 }
 int footer() { return rowTop(visibleRows()); }
-int height() { return footer() + (view.failed ? 88 : 54); }
+int height() {
+    if (switching < 0 && view.count <= PageSize && !view.message[0]) return footer() + 6;
+    return footer() + (view.failed ? 88 : 54);
+}
 
 void box(HDC dc, int x, int y, int w, int h, COLORREF color, int radius = 0) {
     HBRUSH brush = CreateSolidBrush(color);
@@ -169,7 +172,6 @@ void paint(HDC dc) {
     box(dc, 0, 0, Width, height(), Background);
     DrawIconEx(dc, px(21), px(21), icon, px(25), px(25), 0, nullptr, DI_NORMAL);
     text(dc, L"Earshift", title, White, 57, 15, 160, 35);
-    if (hotkey) text(dc, L"Ctrl + Alt + B", captionFont, Muted, 260, 19, 91, 30);
     if (!view.count) {
         text(dc, L"No Bluetooth stereo outputs", body, White, 24, Top + 5, 350, 24);
         text(dc, L"Pair your headphones in Windows, then reopen.", captionFont, Muted, 24, Top + 31, 352, 23);
@@ -187,11 +189,10 @@ void paint(HDC dc) {
         box(dc, 67, y + 43, 7, 7, row.state == 1 ? Accent : Muted, 4);
         text(dc, state, captionFont, Muted, 81, y + 35, 178, 22);
     }
-    LPCWSTR hint = view.count == 2 ? L"1 / 2   Toggle device" : L"Esc   Hide panel";
     if (view.failed) {
         text(dc, view.message, captionFont, RGB(255, 178, 149), 22, footer() + 2, 355, 43, DT_WORDBREAK);
-    } else {
-        text(dc, view.message[0] ? view.message : hint, captionFont, Muted, 22, footer() + 3, 226, 32);
+    } else if (view.message[0]) {
+        text(dc, view.message, captionFont, Muted, 22, footer() + 3, 226, 32);
     }
 }
 
@@ -208,7 +209,7 @@ void drawButton(const DRAWITEMSTRUCT &item) {
     COLORREF fill = primary && enabled ? Accent : RGB(46, 63, 80);
     if (item.itemState & ODS_SELECTED) fill = RGB(127, 168, 183);
     if (id != CloseId) box(item.hDC, 0, 0, width, h, fill, 8);
-    LPCWSTR caption = id == CloseId ? L"\x00D7" : id == SwitchId ? L"S   Switch" :
+    LPCWSTR caption = id == CloseId ? L"\x00D7" : id == SwitchId ? L"Switch" :
         id == PageId ? L"Next page" : primary ? L"Connect" : L"Disconnect";
     text(item.hDC, caption, id == CloseId ? title : label, !enabled ? Muted : primary ? Background : White,
          0, 0, width, h, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -225,16 +226,16 @@ void place(HWND button, int x, int y, int w, int h, bool enabled) {
 }
 
 void layout() {
-    RECT area{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0);
-    SetWindowPos(window, HWND_TOPMOST, area.right - px(Width + 12), area.bottom - px(height() + 12),
-                 px(Width), px(height()), SWP_NOACTIVATE);
-    place(closeButton, 352, 16, 32, 32, true);
     switching = -1;
     if (view.count == 2 && view.rows[0].state + view.rows[1].state == 1 &&
         view.rows[0].state >= 0 && view.rows[1].state >= 0) {
         switching = view.rows[0].state;
     }
+    RECT area{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0);
+    SetWindowPos(window, HWND_TOPMOST, area.right - px(Width + 12), area.bottom - px(height() + 12),
+                 px(Width), px(height()), SWP_NOACTIVATE);
+    place(closeButton, 352, 16, 32, 32, true);
     for (int i = 0; i < PageSize; ++i) {
         if (page + i >= view.count) {
             ShowWindow(actions[i], SW_HIDE);
@@ -356,7 +357,6 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (id >= FirstRow && id < FirstRow + PageSize) send(page + id - FirstRow);
         return 0;
     }
-    case WM_HOTKEY:
     case Open:
         openPanel();
         return 0;
@@ -422,7 +422,6 @@ DWORD WINAPI windowThread(void *) {
     switchButton = button(SwitchId, L"Switch headphones");
     pageButton = button(PageId, L"Next page");
     closeButton = button(CloseId, L"Hide Earshift");
-    hotkey = RegisterHotKey(window, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'B') != 0;
     taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     tray.cbSize = sizeof(tray);
     tray.hWnd = window;
@@ -430,7 +429,7 @@ DWORD WINAPI windowThread(void *) {
     tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     tray.uCallbackMessage = Tray;
     tray.hIcon = icon = makeIcon();
-    lstrcpyW(tray.szTip, hotkey ? L"Earshift  (Ctrl + Alt + B)" : L"Earshift");
+    lstrcpyW(tray.szTip, L"Earshift");
     bool available = Shell_NotifyIconW(NIM_ADD, &tray) != 0;
     if (!available) MessageBoxW(nullptr, L"Could not create the tray icon.", L"Earshift", MB_ICONERROR);
     SetEvent(ready);
@@ -439,11 +438,6 @@ DWORD WINAPI windowThread(void *) {
         if (msg.message == WM_KEYDOWN) {
             if ((msg.lParam & (1L << 30)) && msg.wParam != VK_TAB) continue;
             if (msg.wParam == VK_ESCAPE) { ShowWindow(window, SW_HIDE); continue; }
-            if (msg.wParam >= '1' && msg.wParam < '1' + PageSize) {
-                send(page + int(msg.wParam - '1'));
-                continue;
-            }
-            if (msg.wParam == 'S' && switching >= 0) { send(switching, true); continue; }
             if (msg.wParam == VK_TAB) {
                 HWND next = GetNextDlgTabItem(window, GetFocus(), GetKeyState(VK_SHIFT) < 0);
                 if (next) SetFocus(next);
@@ -458,7 +452,6 @@ DWORD WINAPI windowThread(void *) {
         DispatchMessageW(&msg);
     }
     Shell_NotifyIconW(NIM_DELETE, &tray);
-    if (hotkey) UnregisterHotKey(window, 1);
     DestroyWindow(window);
     DestroyIcon(icon);
     fonts(false);
@@ -505,7 +498,7 @@ extern "C" int es_next(int count, const char *message, size_t length, int failed
             char name[2048];
             int n = es_name(i, name, sizeof(name));
             MultiByteToWideChar(CP_UTF8, 0, name, n, row.name, 511);
-            // Stable alphabetical shortcuts even when Windows reorders endpoints.
+            // Keep the rows alphabetical even when Windows reorders endpoints.
             int pos = i;
             while (pos > 0 && lstrcmpiW(snapshot.rows[pos - 1].name, row.name) > 0) {
                 snapshot.rows[pos] = snapshot.rows[pos - 1];

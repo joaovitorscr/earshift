@@ -6,15 +6,14 @@ Connect, disconnect and switch paired Bluetooth headphones from the Windows 11 t
 
 ## Use the panel
 
-Launch **Earshift** from Start or open `dist\Earshift.exe`. Click the tray icon or press **Ctrl + Alt + B** to bring the panel back. If the shortcut is already taken, use the icon.
+Launch **Earshift** from Start or open `dist\Earshift.exe`. Click the Earshift icon in the system tray to reopen the panel. If the icon is hidden, expand the tray next to the clock.
 
 | Control | Action |
 | --- | --- |
 | Connect / Disconnect | Change one device without touching the other |
-| 1 or 2 | Toggle the corresponding row, in alphabetical order |
-| S or Switch | When one of two headphones is connected, connect the other and then disconnect the original |
-| Esc or × | Hide the panel |
-| Right-click tray icon → Quit Earshift | Exit and release the shortcut |
+| Switch | When one of two headphones is connected, connect the other and then disconnect the original |
+| × or click outside the panel | Hide the panel |
+| Right-click tray icon → Quit Earshift | Exit the app |
 
 The panel refreshes on opening and after each action. Power on the headphones and keep them nearby. For earbuds, take them out of their case. If the new connection fails, Earshift leaves the original device alone. Windows still controls which output apps use.
 
