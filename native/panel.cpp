@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <initializer_list>
 #include "battery.h"
+#include "startup.h"
 
 UINT es_airpods(UINT index);
 bool startBattery(HWND target, UINT update, UINT unavailable) noexcept;
@@ -50,6 +51,7 @@ Snapshot view;
 HWND actions[PageSize], closeButton, switchButton, pageButton;
 int page, switching = -1, dpi = 96, busyRow = -1;
 bool busy = true, quitting;
+bool showOnPublish;
 UINT taskbarCreated;
 NOTIFYICONDATAW tray{};
 HICON icon;
@@ -278,8 +280,14 @@ void openPanel() {
 }
 
 void contextMenu() {
+    startup::Shortcut shortcut;
+    bool active = false;
+    HRESULT result = shortcut.locate();
+    if (SUCCEEDED(result)) result = shortcut.enabled(active);
     HMENU menu = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING, 1, L"Open Earshift");
+    AppendMenuW(menu, MF_STRING | (active ? MF_CHECKED : MF_UNCHECKED), 3, L"Start with Windows");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, 2, L"Quit Earshift");
     POINT point;
     GetCursorPos(&point);
@@ -287,6 +295,15 @@ void contextMenu() {
     int choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, window, nullptr);
     DestroyMenu(menu);
     if (choice == 1) openPanel();
+    if (choice == 3) {
+        if (SUCCEEDED(result)) result = shortcut.set(!active);
+        if (FAILED(result)) {
+            LPCWSTR message = result == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)
+                ? L"A different Earshift shortcut already exists in your Startup folder."
+                : L"Could not update Earshift in your Windows Startup folder.";
+            MessageBoxW(window, message, L"Earshift", MB_ICONERROR);
+        }
+    }
     if (choice == 2) {
         quitting = true;
         ShowWindow(window, SW_HIDE);
@@ -414,6 +431,7 @@ DWORD WINAPI windowThread(void *) {
         SetEvent(ready);
         return 1;
     }
+    HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     dpi = GetDpiForWindow(window);
     fonts(true);
     DWORD round = 2;
@@ -431,6 +449,11 @@ DWORD WINAPI windowThread(void *) {
     tray.hIcon = icon = makeIcon();
     lstrcpyW(tray.szTip, L"Earshift");
     bool available = Shell_NotifyIconW(NIM_ADD, &tray) != 0;
+    // At sign-in Explorer may still be initializing the notification area.
+    for (int retry = 0; !available && !showOnPublish && retry < 10; ++retry) {
+        Sleep(500);
+        available = Shell_NotifyIconW(NIM_ADD, &tray) != 0;
+    }
     if (!available) MessageBoxW(nullptr, L"Could not create the tray icon.", L"Earshift", MB_ICONERROR);
     SetEvent(ready);
     MSG msg;
@@ -456,19 +479,22 @@ DWORD WINAPI windowThread(void *) {
     DestroyIcon(icon);
     fonts(false);
     if (view.rows) HeapFree(GetProcessHeap(), 0, view.rows);
+    if (SUCCEEDED(com)) CoUninitialize();
     return 0;
 }
 } // namespace
 
-extern "C" int es_start_panel() {
+extern "C" int es_start_panel(int quiet) {
     FreeConsole();
     if (HWND existing = FindWindowW(WindowClass, nullptr)) {
+        if (quiet) return 0;
         DWORD pid;
         GetWindowThreadProcessId(existing, &pid);
         AllowSetForegroundWindow(pid);
         PostMessageW(existing, Open, 0, 0);
         return 0;
     }
+    showOnPublish = !quiet;
     ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     clicked = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!ready || !clicked) return -1;
@@ -480,7 +506,6 @@ extern "C" int es_start_panel() {
 }
 
 extern "C" int es_next(int count, const char *message, size_t length, int failed) {
-    static bool first = true;
     Snapshot snapshot{};
     bool needBattery = false;
     snapshot.failed = failed != 0;
@@ -509,11 +534,11 @@ extern "C" int es_next(int count, const char *message, size_t length, int failed
     }
     if (needBattery) snapshot.listening = startBattery(window, Battery, BatteryUnavailable);
     else stopBattery();
-    if (!SendMessageW(window, Publish, first, reinterpret_cast<LPARAM>(&snapshot))) {
+    if (!SendMessageW(window, Publish, showOnPublish, reinterpret_cast<LPARAM>(&snapshot))) {
         if (snapshot.rows) HeapFree(GetProcessHeap(), 0, snapshot.rows);
         return -2;
     }
-    first = false;
+    showOnPublish = false;
     HANDLE waits[] = {clicked, thread};
     return WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0 ? command : -2;
 }

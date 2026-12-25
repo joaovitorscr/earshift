@@ -9,6 +9,10 @@ try {
     if ($LASTEXITCODE) { throw 'Battery test build failed' }
     & .\dist\battery-tests.exe
     if ($LASTEXITCODE) { throw 'Battery tests failed' }
+    clang++ -std=c++20 -Wall -Wextra -fuse-ld=lld .\tests\startup.cpp -lole32 -lshell32 -luuid -o .\dist\startup-tests.exe
+    if ($LASTEXITCODE) { throw 'Startup test build failed' }
+    & .\dist\startup-tests.exe
+    if ($LASTEXITCODE) { throw 'Startup tests failed' }
     blood test
     if ($LASTEXITCODE) { throw 'Tests failed' }
     blood check

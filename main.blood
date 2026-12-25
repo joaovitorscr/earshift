@@ -7,15 +7,15 @@ priv extern service Windows {
     fn name(index: u32, mut bytes: [u8]) -> i32 = "es_name"
     fn state(index: u32) -> i32 = "es_state"
     fn request(index: u32, target: i32) -> i32 = "es_request"
-    fn start_panel() -> i32 = "es_start_panel"
+    fn start_panel(quiet: i32) -> i32 = "es_start_panel"
     fn next(count: i32, message: [u8], failed: i32) -> i32 = "es_next"
     fn stop_panel() = "es_stop_panel"
 }
 
 // The Win32 thread handles painting and input while this thread owns COM.
 // Each click refers to the snapshot that was displayed, never a new enumeration.
-priv fn panel() -> u8 needs { Windows, Audio, std.sys.Clock } {
-    let started = Windows.start_panel()
+priv fn panel(quiet: bool) -> u8 needs { Windows, Audio, std.sys.Clock } {
+    let started = Windows.start_panel(if quiet { 1 } else { 0 })
     if started < 0 { return 1 }
     if started == 0 { return 0 }
     defer Windows.stop_panel()
@@ -66,7 +66,8 @@ priv fn status(state: i32) -> str {
 }
 
 priv fn run(args: Vec<str>) -> u8 needs { Windows, Audio, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
-    if args.is_empty() { return panel() }
+    if args.is_empty() { return panel(false) }
+    if args.len() == 1 && args[0] == "--startup" { return panel(true) }
     if args[0] != "list" {
         if args.len() != 2 || !valid_action(args[0]) {
             std.sys.Stdio.eprintln("Usage: earshift list | (connect|disconnect|toggle|switch) <name>")

@@ -13,9 +13,16 @@ Launch **Earshift** from Start or open `dist\Earshift.exe`. Click the Earshift i
 | Connect / Disconnect | Change one device without touching the other |
 | Switch | When one of two headphones is connected, connect the other and then disconnect the original |
 | × or click outside the panel | Hide the panel |
+| Right-click tray icon → Start with Windows | Turn automatic startup on or off for your account |
 | Right-click tray icon → Quit Earshift | Exit the app |
 
 The panel refreshes on opening and after each action. Power on the headphones and keep them nearby. For earbuds, take them out of their case. If the new connection fails, Earshift leaves the original device alone. Windows still controls which output apps use.
+
+## Start with Windows
+
+Right-click the Earshift tray icon and select **Start with Windows**. A check mark means Earshift has created a shortcut in your [Windows Startup folder](https://support.microsoft.com/en-us/windows/experience/startup-boot/configure-startup-applications-in-windows). Select it again to remove the shortcut. The setting is off by default.
+
+At sign-in, Earshift starts in the tray without opening the panel or changing your audio connection. Opening Earshift from Start still shows the panel. If Windows has disabled the shortcut, enable Earshift in **Settings → Apps → Startup**.
 
 ## AirPods battery
 
@@ -48,9 +55,9 @@ Use x64 Windows 11 with [Blood 0.0.22](https://github.com/anomalyco/blood/blob/v
 .\build.ps1 -Install   # Also install for this user and add a Start menu shortcut
 ```
 
-Quit the tray app before reinstalling. The installer copies files to `%LOCALAPPDATA%\Programs\Earshift` and creates `Earshift.lnk` in the user's Start menu Programs folder. It does not configure automatic startup. To uninstall, quit and delete the shortcut and that Earshift folder.
+Quit the tray app before reinstalling. The installer copies files to `%LOCALAPPDATA%\Programs\Earshift` and creates `Earshift.lnk` in the user's Start menu Programs folder. Reinstalling preserves your startup preference. To uninstall, turn off **Start with Windows**, quit and delete the Start menu shortcut and the Earshift folder.
 
-For development, run `blood test` or `blood run -- list`. The build script also runs the native battery tests. The automated tests simulate device transitions and do not change Bluetooth connections.
+For development, run `blood test` or `blood run -- list`. The build script also runs native battery and startup shortcut tests. The automated tests simulate device transitions and use a temporary folder for shortcuts. They leave Bluetooth connections and startup settings unchanged.
 
 ## How it works
 
